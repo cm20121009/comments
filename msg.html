@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>留言板 · Cloudflare</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: system-ui, 'Segoe UI', Roboto, sans-serif;
+            background: #f3f6fa;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+        }
+        .container {
+            max-width: 780px;
+            width: 100%;
+            background: white;
+            padding: 28px 32px;
+            border-radius: 24px;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.06);
+        }
+        h1 { font-size: 2rem; margin-top: 0; color: #0b1e33; }
+        .sub { color: #556b82; border-left: 4px solid #2b7be4; padding-left: 14px; margin-bottom: 28px; }
+        .form-group { margin-bottom: 16px; }
+        .form-group label { display: block; font-weight: 500; margin-bottom: 4px; color: #1f3a5f; }
+        .form-group input, .form-group textarea {
+            width: 100%;
+            padding: 10px 14px;
+            border: 1px solid #ced6e3;
+            border-radius: 12px;
+            font-size: 1rem;
+            font-family: inherit;
+            transition: 0.2s;
+        }
+        .form-group input:focus, .form-group textarea:focus {
+            outline: none;
+            border-color: #2b7be4;
+            box-shadow: 0 0 0 3px rgba(43,123,228,0.15);
+        }
+        .form-group textarea { min-height: 90px; resize: vertical; }
+        .btn {
+            background: #2b7be4;
+            color: white;
+            border: none;
+            padding: 10px 30px;
+            border-radius: 40px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: 0.2s;
+            font-size: 1rem;
+        }
+        .btn:hover { background: #1a64c7; transform: scale(0.97); }
+        .message-list { margin-top: 30px; border-top: 2px solid #e9edf4; padding-top: 20px; }
+        .message-item {
+            background: #f8faff;
+            padding: 14px 18px;
+            border-radius: 14px;
+            margin-bottom: 14px;
+            border-left: 4px solid #2b7be4;
+        }
+        .message-item .meta {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.85rem;
+            color: #4d6a8f;
+            margin-bottom: 4px;
+        }
+        .message-item .name { font-weight: 600; color: #0b1e33; }
+        .message-item .time { color: #7c8ba3; }
+        .message-item .content {
+            white-space: pre-wrap;
+            word-break: break-word;
+            line-height: 1.6;
+        }
+        .empty { text-align: center; color: #8898aa; padding: 40px 0; }
+        .footer {
+            margin-top: 24px;
+            padding-top: 16px;
+            border-top: 1px solid #e4eaf2;
+            font-size: 0.8rem;
+            color: #6d7e94;
+            text-align: center;
+        }
+        .loading { color: #2b7be4; }
+        .error { color: #b91c1c; background: #fee2e2; padding: 8px 14px; border-radius: 10px; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>📝 留言板 (CF)</h1>
+    <div class="sub">基于 Cloudflare Workers + KV 存储</div>
+
+    <form id="messageForm">
+        <div class="form-group">
+            <label for="name">昵称（可选）</label>
+            <input type="text" id="name" placeholder="匿名" maxlength="20">
+        </div>
+        <div class="form-group">
+            <label for="content">留言内容 *</label>
+            <textarea id="content" placeholder="写下你想说的话..." required></textarea>
+        </div>
+        <button type="submit" class="btn">✍️ 发布留言</button>
+    </form>
+
+    <div id="status" style="margin-top:12px;"></div>
+
+    <div class="message-list" id="messageList">
+        <div class="empty">加载留言中...</div>
+    </div>
+    <div class="footer">数据存储于 Cloudflare KV · 实时同步</div>
+</div>
+
+<script>
+    // ========== 配置 ==========
+    const API_URL = 'https://your-worker.workers.dev/api/messages'; // 替换为你的Worker地址
+
+    // ========== DOM ==========
+    const form = document.getElementById('messageForm');
+    const nameInput = document.getElementById('name');
+    const contentInput = document.getElementById('content');
+    const messageList = document.getElementById('messageList');
+    const statusDiv = document.getElementById('status');
+
+    // ========== 辅助函数 ==========
+    function showStatus(msg, isError = false) {
+        statusDiv.innerHTML = `<div class="${isError ? 'error' : ''}">${msg}</div>`;
+        setTimeout(() => { statusDiv.innerHTML = ''; }, 5000);
+    }
+
+    // 渲染留言列表
+    function renderMessages(messages) {
+        if (!messages || messages.length === 0) {
+            messageList.innerHTML = '<div class="empty">还没有留言，快来抢沙发吧！</div>';
+            return;
+        }
+        // 按时间倒序
+        const sorted = [...messages].sort((a, b) => new Date(b.time) - new Date(a.time));
+        let html = '';
+        sorted.forEach(msg => {
+            const name = msg.name || '匿名';
+            const time = new Date(msg.time).toLocaleString('zh-CN');
+            const content = msg.content.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            html += `
+                <div class="message-item">
+                    <div class="meta">
+                        <span class="name">${name}</span>
+                        <span class="time">${time}</span>
+                    </div>
+                    <div class="content">${content}</div>
+                </div>
+            `;
+        });
+        messageList.innerHTML = html;
+    }
+
+    // ========== 加载留言 ==========
+    async function loadMessages() {
+        try {
+            const resp = await fetch(API_URL);
+            if (!resp.ok) throw new Error('加载失败');
+            const data = await resp.json();
+            renderMessages(data);
+        } catch (err) {
+            messageList.innerHTML = `<div class="empty error">⚠️ 无法加载留言：${err.message}</div>`;
+        }
+    }
+
+    // ========== 提交留言 ==========
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = nameInput.value.trim() || '匿名';
+        const content = contentInput.value.trim();
+        if (!content) {
+            showStatus('请填写留言内容', true);
+            return;
+        }
+        if (content.length > 5000) {
+            showStatus('留言内容不能超过5000字符', true);
+            return;
+        }
+
+        // 禁用按钮防重复
+        const btn = form.querySelector('button');
+        btn.disabled = true;
+        btn.textContent = '提交中...';
+
+        try {
+            const resp = await fetch(API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, content })
+            });
+            if (!resp.ok) {
+                const errData = await resp.json();
+                throw new Error(errData.error || '提交失败');
+            }
+            const result = await resp.json();
+            showStatus('✅ 留言发布成功！');
+            contentInput.value = '';
+            nameInput.value = '';
+            // 重新加载列表
+            await loadMessages();
+        } catch (err) {
+            showStatus('❌ ' + err.message, true);
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '✍️ 发布留言';
+        }
+    });
+
+    // ========== 启动 ==========
+    loadMessages();
+</script>
+</body>
+</html>
